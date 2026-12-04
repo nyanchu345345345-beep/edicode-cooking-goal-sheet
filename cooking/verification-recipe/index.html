@@ -53,16 +53,18 @@ ol,ul{padding-left:1.65em;margin:.35em 0}
 .checklist>li>strong{color:var(--navy)}
 .checklist ul{margin-top:.15em}
 @media(max-width:800px){.layout{grid-template-columns:minmax(0,1fr)}main{padding:20px 12px 35px}}
-@page{size:A4;margin:14mm 15mm}
+@page{size:A4;margin:14mm 10mm}
 @media print{
   :root,body{background:white}
   .no-print{display:none!important}
-  main,.layout,.preview,.sheet{display:block;margin:0;padding:0;max-width:none;border:0}
-  .sheet{font-size:10pt;line-height:1.55;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+  main,.layout,.preview,.sheet{display:block;width:100%;min-width:0;max-width:100%;margin:0;padding:0;border:0}
+  /* Keep a side inset even when the print dialog removes page margins. */
+  .sheet{padding-inline:5mm;font-size:10pt;line-height:1.55;print-color-adjust:exact;-webkit-print-color-adjust:exact}
   .sheet-head,tr{break-inside:avoid}
   h3,h4,.servings,.checklist>li>strong{break-after:avoid}
   .checklist>li{break-inside:avoid}
   p,li{orphans:2;widows:2}
+  .sheet :is(h2, p, li, th, td){overflow-wrap:anywhere;word-wrap:break-word}
   thead{display:table-header-group}
 }
 </style>
