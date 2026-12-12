@@ -52,6 +52,8 @@ ol,ul{padding-left:1.65em;margin:.35em 0}
 .checklist>li{margin-bottom:.65em}
 .checklist>li>strong{color:var(--navy)}
 .checklist ul{margin-top:.15em}
+.pdf-sheet{position:absolute;top:0;left:0;z-index:-1;width:180mm;margin:0;padding:0;background:white;font-size:10pt;line-height:1.55;pointer-events:none}
+.pdf-feedback{margin:0;padding:0 18px 10px}
 @media(max-width:800px){.layout{grid-template-columns:minmax(0,1fr)}main{padding:20px 12px 35px}}
 @page{size:A4;margin:14mm 10mm}
 @media print{
@@ -94,13 +96,16 @@ ol,ul{padding-left:1.65em;margin:.35em 0}
     <section class="preview" aria-label="出力プレビュー">
       <div class="preview-bar no-print">
         <h2>出力プレビュー</h2>
-        <button id="print" class="primary" type="button" disabled>PDF保存 / 印刷</button>
+        <button id="save-pdf" class="primary" type="button" disabled>PDFを保存</button>
       </div>
+      <p class="status pdf-feedback no-print" id="pdf-feedback" role="status"></p>
       <p class="empty no-print" id="empty">ここに整形されたシートが表示されます。</p>
       <article class="sheet" id="sheet" hidden></article>
     </section>
   </div>
 </main>
+<script defer src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" integrity="sha384-ZZ1pncU3bQe8y31yfZdMFdSpttDoPmOZg2wguVK9almUodir1PghgT0eY7Mrty8H" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/jspdf@4.2.0/dist/jspdf.umd.min.js" integrity="sha384-QgylrxI5Yl5GgBcwJUoY+eXWrJ8Hdd2yCLHPCD/q90kMXcaRulJnwQ0U94saGFR1" crossorigin="anonymous"></script>
 <script>
 const el = id => document.getElementById(id);
 const sections = ['材料', '調理方法', '調理前に思考した仮説・懸念点', '味見・検証ポイント', '注意事項'];
@@ -111,6 +116,7 @@ const aliases = new Map([
   ['料理名', '料理名']
 ]);
 const importedFields = new Map();
+let savingPdf = false;
 const notice = 'このレシピは試作・分析・改善のための検証用です。温度・時間・分量は試作時の目安です。食材や調理環境に応じて、仕上がりを確認しながら調整してください。';
 const sample = `=== 料理名 ===
 にんじんのレモンサラダ
@@ -268,7 +274,7 @@ function render(importMetadata = false) {
   el('empty').hidden = Boolean(text);
   const dish = el('dish').value.trim();
   const author = el('author').value.trim();
-  el('print').disabled = !text || !dish || !author;
+  el('save-pdf').disabled = savingPdf || !text || !dish || !author;
   el('required-status').textContent = text && (!dish || !author)
     ? 'PDFを保存するには、料理名と記入者名を入力してください。' : '';
   el('sample').disabled = Boolean(text);
@@ -315,7 +321,124 @@ el('sample').addEventListener('click', () => {
   el('recipe').value = sample;
   render(true);
 });
-el('print').addEventListener('click', () => window.print());
+function pdfPageRanges(sheet) {
+  const bounds = sheet.getBoundingClientRect();
+  const pageHeight = Math.floor(bounds.width * 269 / 180);
+  const height = Math.ceil(bounds.height);
+  const protectedRanges = [];
+  const protect = (top, bottom) => protectedRanges.push([Math.floor(top - bounds.top), Math.ceil(bottom - bounds.top)]);
+  for (const block of sheet.querySelectorAll('tr, h2, h3, h4, .servings')) {
+    const rect = block.getBoundingClientRect();
+    const next = block.nextElementSibling;
+    const keepNext = block.matches('h3, h4, .servings') && next;
+    const nextLine = keepNext ? parseFloat(getComputedStyle(next).lineHeight) || 20 : 0;
+    protect(rect.top, keepNext ? next.getBoundingClientRect().top + nextLine : rect.bottom);
+  }
+  const walker = document.createTreeWalker(sheet, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  while (walker.nextNode()) {
+    range.selectNodeContents(walker.currentNode);
+    for (const rect of range.getClientRects()) protect(rect.top, rect.bottom);
+  }
+  const pages = [];
+  for (let start = 0; start < height;) {
+    const limit = Math.min(start + pageHeight, height);
+    let end = limit;
+    if (end < height) {
+      for (let safe = false; !safe && end > start;) {
+        const cut = protectedRanges.reduce((edge, [top, bottom]) =>
+          top < end && end < bottom ? Math.min(top, edge) : edge, end);
+        safe = cut === end;
+        end = cut;
+      }
+    }
+    if (end <= start) end = limit;
+    pages.push({start, height: end - start});
+    start = end;
+  }
+  return pages;
+}
+
+async function createPdf(sheet, name) {
+  await document.fonts.ready;
+  const pdf = new window.jspdf.jsPDF({format: 'a4', unit: 'mm', compress: true});
+  pdf.setProperties({title: name});
+  const width = sheet.getBoundingClientRect().width;
+  for (const [index, page] of pdfPageRanges(sheet).entries()) {
+    const canvas = await window.html2canvas(sheet, {
+      width, height: page.height, y: page.start, scale: 2,
+      backgroundColor: '#ffffff', logging: false
+    });
+    if (index) pdf.addPage();
+    pdf.addImage(canvas, 'PNG', 15, 14, 180, page.height * 180 / width);
+    canvas.width = canvas.height = 0;
+  }
+  return pdf.output('blob');
+}
+
+async function savePdf() {
+  const button = el('save-pdf');
+  if (button.disabled) return;
+  const status = el('pdf-feedback');
+  const name = document.title.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+  const filename = name + '.pdf';
+  const sheet = el('sheet').cloneNode(true);
+  sheet.removeAttribute('id');
+  sheet.classList.add('pdf-sheet');
+  sheet.setAttribute('aria-hidden', 'true');
+  savingPdf = true;
+  button.disabled = true;
+  status.textContent = '';
+
+  try {
+    let handle;
+    if (typeof window.showSaveFilePicker === 'function') {
+      try {
+        handle = await window.showSaveFilePicker({
+          suggestedName: filename,
+          types: [{description: 'PDF', accept: {'application/pdf': ['.pdf']}}]
+        });
+      } catch (error) {
+        if (error.name === 'AbortError') return;
+        if (error.name !== 'SecurityError' && error.name !== 'NotAllowedError') throw error;
+      }
+    }
+    status.textContent = 'PDFを作成しています。';
+    if (!window.html2canvas || !window.jspdf?.jsPDF) throw new Error('PDF libraries unavailable');
+    document.body.append(sheet);
+    const blob = await createPdf(sheet, name);
+    if (handle) {
+      const stream = await handle.createWritable();
+      try {
+        await stream.write(blob);
+        await stream.close();
+      } catch (error) {
+        await stream.abort().catch(() => {});
+        throw error;
+      }
+      status.textContent = 'PDFを保存しました。';
+    } else {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      status.textContent = 'ブラウザのダウンロードを確認してください。';
+    }
+  } catch (error) {
+    console.error(error);
+    status.textContent = 'PDFを保存できませんでした。通信状況や保存先を確認して、もう一度お試しください。';
+  } finally {
+    sheet.remove();
+    savingPdf = false;
+    button.disabled = !el('recipe').value.trim() || !el('dish').value.trim() || !el('author').value.trim();
+  }
+}
+
+el('save-pdf').addEventListener('click', savePdf);
 render();
 </script>
 </body>
